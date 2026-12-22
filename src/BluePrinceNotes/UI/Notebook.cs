@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using BluePrinceNotes.Game;
 using BluePrinceNotes.Notes;
+using BluePrinceNotes.Util;
 using MelonLoader.Utils;
 using UnityEngine;
 
@@ -16,7 +17,7 @@ namespace BluePrinceNotes.UI;
 /// with the search text when nothing matches), Delete twice deletes. Esc clears the search, then closes.
 /// Editor: arrows (Ctrl = by word), Home/End (Ctrl = whole note), PageUp/PageDown, Shift selects, Ctrl+A/C/X/V,
 /// Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z), Backspace/Delete (Ctrl = word), mouse wheel scrolls. Esc goes back to the list.
-/// A note left empty is deleted.
+/// A note left empty is deleted. Ctrl+V also pastes a picture (a screenshot) from the clipboard, see NoteImages.
 ///
 /// Notes are saved a moment after the last change, when the editor or the notepad closes, when the game loses
 /// focus, on scene changes and on quit (see NoteStore).
@@ -30,6 +31,7 @@ internal sealed class Notebook
     private enum Mode { List, Editor }
 
     private readonly NoteStore _store;
+    private readonly NoteImages _images;
     private bool _loaded;
     private Mode _mode = Mode.List;
 
@@ -56,6 +58,7 @@ internal sealed class Notebook
     {
         var dir = Path.Combine(MelonEnvironment.UserDataDirectory, "BluePrinceNotes");
         _store = new NoteStore(dir, m => Core.Log.Msg($"[Notepad] {m}"), m => Core.Log.Warning($"[Notepad] {m}"));
+        _images = new NoteImages(Path.Combine(dir, "images"));
     }
 
     private static double Now => Time.unscaledTimeAsDouble;
@@ -274,10 +277,10 @@ internal sealed class Notebook
         if (ctrl)
         {
             if (Input.GetKeyDown(KeyCode.A)) _buffer.SelectAll();
-            if (Input.GetKeyDown(KeyCode.C) && _buffer.HasSelection) Copy(_buffer.SelectedText);
+            if (Input.GetKeyDown(KeyCode.C) && _buffer.HasSelection) Copy(_images.ToStored(_buffer.SelectedText));
             if (Input.GetKeyDown(KeyCode.X) && _buffer.HasSelection)
             {
-                Copy(_buffer.SelectedText);
+                Copy(_images.ToStored(_buffer.SelectedText));
                 _buffer.DeleteSelection(now);
             }
             if (Input.GetKeyDown(KeyCode.V)) Paste(now);
@@ -316,7 +319,7 @@ internal sealed class Notebook
                 char c = i < typed.Length ? typed[i] : '\0';
                 bool special = i == typed.Length || c == '\b' || c == 0x7F || c == '\t' || (ctrl && c != '\r' && c != '\n');
                 if (!special) continue;
-                if (i > start) _buffer.Insert(typed.Substring(start, i - start), now);
+                if (i > start) _buffer.Insert(NoteImages.Strip(typed.Substring(start, i - start)), now);
                 if (c == '\b' && !ctrl) _buffer.Backspace(false, now);
                 start = i + 1;
             }
@@ -374,7 +377,7 @@ internal sealed class Notebook
 
         if (_buffer.Version != version)
         {
-            _editing.Text = _buffer.Text;
+            _editing.Text = _images.ToStored(_buffer.Text);
             _editing.Edited = DateTime.UtcNow;
             if (!_editingAdded && !_editing.IsBlank)
             {
@@ -398,6 +401,7 @@ internal sealed class Notebook
         catch (Exception e) { Core.Log.Warning($"[Notepad] copy failed: {e.Message}"); }
     }
 
+    /// <summary>Pastes the clipboard's text or, when it has none, its picture.</summary>
     private void Paste(double now)
     {
         string clip;
@@ -407,7 +411,68 @@ internal sealed class Notebook
             Core.Log.Warning($"[Notepad] paste failed: {e.Message}");
             return;
         }
-        if (!string.IsNullOrEmpty(clip)) _buffer.Insert(clip, now, paste: true);
+        if (!string.IsNullOrEmpty(clip)) _buffer.Insert(_images.ToEditing(clip), now, paste: true);
+        else if (PictureOnClipboard()) PastePicture(now);
+    }
+
+    private void PastePicture(double now)
+    {
+        if (_store.ReadOnly || _buffer.Full)
+        {
+            Notice(_buffer.Full ? "This note is full" : "Notes aren't being saved, so pictures can't be added");
+            return;
+        }
+        try
+        {
+            char c = _images.Save(Picture.FromDib(ClipboardImage.ReadDib()));
+            _buffer.Insert(c.ToString(), now, paste: true);
+        }
+        catch (Exception e)
+        {
+            Core.Log.Warning($"[Notepad] pasting a picture failed: {e.Message}");
+            Notice("Couldn't paste the picture (see the MelonLoader log)");
+        }
+    }
+
+    private bool _clipboardBroken;
+
+    private bool PictureOnClipboard()
+    {
+        if (_clipboardBroken) return false;
+        try { return ClipboardImage.Available; }
+        catch (Exception e)
+        {
+            _clipboardBroken = true;
+            Core.Log.Warning($"[Notepad] pictures can't be pasted on this system: {e.Message}");
+            return false;
+        }
+    }
+
+    // A short message in place of the editor's hint line.
+    private string _notice;
+    private float _noticeUntil;
+
+    private void Notice(string message)
+    {
+        _notice = message;
+        _noticeUntil = Time.unscaledTime + 4f;
+    }
+
+    // The hint offers the picture on the clipboard; checked twice a second.
+    private bool _offerPicture;
+    private float _nextOfferCheck;
+
+    private string EditorHint(string closeKey)
+    {
+        float t = Time.unscaledTime;
+        if (_notice != null && t < _noticeUntil) return _notice;
+        _notice = null;
+        if (t >= _nextOfferCheck)
+        {
+            _nextOfferCheck = t + 0.5f;
+            _offerPicture = PictureOnClipboard();
+        }
+        return (_offerPicture ? "Ctrl+V paste screenshot" : "Ctrl+V paste text or screenshot") + $" · Esc back to the list · {closeKey} close";
     }
 
     // ------------------------------------------------------------------ notes
@@ -435,9 +500,11 @@ internal sealed class Notebook
 
     private void Edit(Note note)
     {
-        if (TextBuffer.Clean(note.Text, int.MaxValue).Length > MaxNoteLength)
+        var text = _images.ToEditing(note.Text);
+        if (TextBuffer.Clean(text, int.MaxValue).Length > MaxNoteLength)
             Core.Log.Warning($"[Notepad] this note is longer than {MaxNoteLength} characters; editing it keeps the first {MaxNoteLength}");
-        _buffer.Reset(note.Text);
+        _buffer.Reset(text);
+        _notice = null;
         _mode = Mode.Editor;
         _dragging = false;  // a drag left running when Esc was pressed must not carry over
         _goalX = float.NaN;
@@ -487,7 +554,7 @@ internal sealed class Notebook
             var q = TextFold.Fold(_search.Trim());
             foreach (var n in _store.Notes)
             {
-                if (q.Length > 0 && !TextFold.Fold(n.Text).Contains(q) && !TextFold.Fold(n.Context?.Room).Contains(q))
+                if (q.Length > 0 && !TextFold.Fold(NoteImages.WithoutMarkers(n.Text)).Contains(q) && !TextFold.Fold(n.Context?.Room).Contains(q))
                     continue;
                 _shown.Add(n);
             }
@@ -533,8 +600,8 @@ internal sealed class Notebook
         bool caretOn = ((Time.unscaledTime - _blinkFrom) % 1f) < 0.55f;
         string composing = "";
         try { composing = Input.compositionString ?? ""; } catch { /* no input method */ }
-        view.ShowEditor((ctx.Length > 0 ? ctx : "New note") + SaveWarning, $"Esc back to the list · {closeKey} close",
-            _buffer.Text, _buffer.Caret, _buffer.Anchor, caretOn, composing);
+        view.ShowEditor((ctx.Length > 0 ? ctx : "New note") + SaveWarning, EditorHint(closeKey),
+            _buffer.Text, _buffer.Caret, _buffer.Anchor, caretOn, composing, _images);
     }
 
     // ------------------------------------------------------------------ key repeat

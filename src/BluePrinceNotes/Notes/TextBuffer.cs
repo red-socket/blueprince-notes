@@ -39,6 +39,8 @@ internal sealed class TextBuffer
     /// <summary>Goes up on every text change.</summary>
     public int Version { get; private set; }
     public int Length => _sb.Length;
+    /// <summary>No room for another character, even in place of the selection.</summary>
+    public bool Full => _sb.Length - (SelectionEnd - SelectionStart) >= MaxLength;
     public bool HasSelection => Anchor != Caret;
     public int SelectionStart => Math.Min(Anchor, Caret);
     public int SelectionEnd => Math.Max(Anchor, Caret);
@@ -168,16 +170,17 @@ internal sealed class TextBuffer
     {
         i = Snap(Math.Clamp(i, 0, _sb.Length));
         int start = i, end = i;
-        if (i < _sb.Length && !char.IsWhiteSpace(_sb[i]))
+        if (i < _sb.Length && NoteImages.IsImage(_sb[i])) end++;  // a picture, on its own
+        else if (i < _sb.Length && !char.IsWhiteSpace(_sb[i]))
         {
             bool word = IsWord(_sb[i]);
-            while (start > 0 && !char.IsWhiteSpace(_sb[start - 1]) && IsWord(_sb[start - 1]) == word) start--;
-            while (end < _sb.Length && !char.IsWhiteSpace(_sb[end]) && IsWord(_sb[end]) == word) end++;
+            while (start > 0 && InRun(_sb[start - 1], word)) start--;
+            while (end < _sb.Length && InRun(_sb[end], word)) end++;
         }
         else if (i > 0 && !char.IsWhiteSpace(_sb[i - 1]))
         {
             bool word = IsWord(_sb[i - 1]);  // just after a word
-            while (start > 0 && !char.IsWhiteSpace(_sb[start - 1]) && IsWord(_sb[start - 1]) == word) start--;
+            while (start > 0 && InRun(_sb[start - 1], word)) start--;
         }
         Anchor = start;
         Caret = end;
@@ -268,14 +271,18 @@ internal sealed class TextBuffer
 
     private static bool IsWord(char c) => char.IsLetterOrDigit(c) || c == '_' || char.IsSurrogate(c);
 
+    /// <summary>The character continues a word (or a run of punctuation). A picture never does.</summary>
+    private static bool InRun(char c, bool word) => !char.IsWhiteSpace(c) && !NoteImages.IsImage(c) && IsWord(c) == word;
+
     /// <summary>Ctrl+Left: back over spaces, then over a word (or a run of punctuation).</summary>
     private int WordLeft(int i)
     {
         while (i > 0 && char.IsWhiteSpace(_sb[i - 1]) && _sb[i - 1] != '\n') i--;
         if (i > 0 && _sb[i - 1] == '\n') return i - 1;
         if (i == 0) return 0;
+        if (NoteImages.IsImage(_sb[i - 1])) return i - 1;
         bool word = IsWord(_sb[i - 1]);
-        while (i > 0 && !char.IsWhiteSpace(_sb[i - 1]) && IsWord(_sb[i - 1]) == word) i--;
+        while (i > 0 && InRun(_sb[i - 1], word)) i--;
         return i;
     }
 
@@ -284,10 +291,11 @@ internal sealed class TextBuffer
     {
         int n = _sb.Length;
         if (i < n && _sb[i] == '\n') return i + 1;
+        if (i < n && NoteImages.IsImage(_sb[i])) return i + 1;
         if (i < n && !char.IsWhiteSpace(_sb[i]))
         {
             bool word = IsWord(_sb[i]);
-            while (i < n && !char.IsWhiteSpace(_sb[i]) && IsWord(_sb[i]) == word) i++;
+            while (i < n && InRun(_sb[i], word)) i++;
         }
         while (i < n && char.IsWhiteSpace(_sb[i]) && _sb[i] != '\n') i++;
         return i;

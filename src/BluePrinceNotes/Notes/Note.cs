@@ -3,7 +3,7 @@ using System.Text.Json.Serialization;
 
 namespace BluePrinceNotes.Notes;
 
-/// <summary>One note. The first line of its text is its title.</summary>
+/// <summary>One note. The first line of its text is its title. Pictures are markers in the text (see NoteImages).</summary>
 public sealed class Note
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
@@ -12,13 +12,13 @@ public sealed class Note
     public string Text { get; set; } = "";
     public NoteContext Context { get; set; } = new();
 
-    /// <summary>The first line that isn't blank, trimmed; "" for an empty note.</summary>
+    /// <summary>The first line that isn't blank, trimmed; "(picture)" if there are only pictures, "" for an empty note.</summary>
     [JsonIgnore]
     public string Title
     {
         get
         {
-            var t = Text ?? "";
+            var t = NoteImages.WithoutMarkers(Text);
             int start = 0;
             while (start < t.Length)
             {
@@ -28,7 +28,7 @@ public sealed class Note
                 if (line.Length > 0) return line;
                 start = end + 1;
             }
-            return "";
+            return NoteImages.HasMarker(Text) ? "(picture)" : "";
         }
     }
 
