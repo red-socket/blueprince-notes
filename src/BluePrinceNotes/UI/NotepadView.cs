@@ -32,6 +32,7 @@ internal readonly struct ListRow
 /// shows exactly n lines and scrolls by whole lines, and each list row takes two lines (title, then its context).
 /// The editor draws its own caret and selection from TMP's layout (textInfo), cached once per text change.
 /// A picture in a note takes whole lines of its own; TMP lays out empty lines there and the picture is drawn over them.
+/// Likewise a check list item's marker is laid out as spaces, and a box is drawn over those.
 /// </summary>
 internal sealed class NotepadView
 {
@@ -56,6 +57,7 @@ internal sealed class NotepadView
     private Image _caret, _rowMark, _strike;
     private readonly List<Image> _selection = new();
     private readonly List<RawImage> _pictures = new();
+    private readonly List<(RawImage box, RawImage tick)> _checkImages = new();
     private readonly ImageTextures _textures = new();
     private readonly List<Row> _rows = new();
     private string _builtFor;
@@ -71,7 +73,7 @@ internal sealed class NotepadView
     // ------------------------------------------------------------------ geometry
 
     // Page grid, in px, y down from the page top (see the class comment).
-    private float _s, _A, _L, _em;
+    private float _s, _A, _L, _em, _space;
     private int _W, _H, _B, _n;
     private float _T, _M, _X0, _X1;
     private string _geomKey;
@@ -112,6 +114,7 @@ internal sealed class NotepadView
         _caret = _rowMark = _strike = null;
         _selection.Clear();
         _pictures.Clear();
+        _checkImages.Clear();
         _textures.Clear();
         _rows.Clear();
         _builtFor = null;
@@ -195,14 +198,17 @@ internal sealed class NotepadView
         _listMarkKey = null;
     }
 
-    /// <summary>A and L as TMP lays them out (a two-line sample), in case they differ from the font's numbers.</summary>
+    /// <summary>
+    /// A and L as TMP lays them out (a two-line sample), in case they differ from the font's numbers, and a space's width.
+    /// </summary>
     private void MeasureLines()
     {
+        _space = 0.25f * _s;
         try
         {
             _probe.fontSize = _s;
             _probe.rectTransform.sizeDelta = new Vector2(10f * _s, 4f * _L);
-            _probe.text = "Ag\nAg";
+            _probe.text = "Ag A\nAg";
             _probe.ForceMeshUpdate();
             var info = _probe.textInfo;
             if (info.lineCount < 2) return;
@@ -210,6 +216,9 @@ internal sealed class NotepadView
             float a = -lines[0].baseline, l = lines[0].baseline - lines[1].baseline;
             if (a > 0f && Mathf.Abs(a - _A) > 0.5f) _A = a;
             if (l > 0f && Mathf.Abs(l - _L) > 0.5f) _L = l;
+            var c = info.characterInfo[2];
+            float space = c.xAdvance - c.origin;
+            if (space > 0.05f * _s) _space = space;
         }
         catch (Exception e)
         {
@@ -496,6 +505,7 @@ internal sealed class NotepadView
             if (desc < -_scroll - viewH) _scroll = -desc - viewH;
         }
         ClampScroll();
+        DrawCheckboxes();
     }
 
     private bool _followCaret = true;
@@ -547,29 +557,64 @@ internal sealed class NotepadView
         public int Index, Start, Line, Lines, W, H;
     }
 
+    /// <summary>A check list item's box: its character in the text, its place in the displayed text, line and x.</summary>
+    private struct Check
+    {
+        public bool Checked;
+        public int Index, Start, Line;
+        public float X;
+    }
+
+    private readonly List<Check> _checks = new();
     private readonly List<Block> _blocks = new();
     private readonly System.Text.StringBuilder _display = new();
     private readonly List<int> _source = new();   // position in the displayed text -> position in the real one
 
     private float PicturePad => 0.15f * _s;
+    private float CheckSize => 0.95f * _s;
+
+    private static bool HasChecks(string text)
+    {
+        for (int i = text.IndexOf("] ", StringComparison.Ordinal); i >= 0; i = text.IndexOf("] ", i + 1, StringComparison.Ordinal))
+            if (Checklist.TryFind(text, i, out _)) return true;
+        return false;
+    }
 
     /// <summary>
     /// The text as TMP gets it: each picture becomes as many line breaks as it needs lines, on a line of its own. All
     /// of them (also the break added after text in front of the picture) stand for the picture's character. Text
     /// after a picture always starts on the next line.
+    /// A check list item's marker becomes enough spaces for its box. The first one stands for the marker's start, the
+    /// others for its last character.
     /// </summary>
     private string Expand(string text, NoteImages images)
     {
         _blocks.Clear();
+        _checks.Clear();
         _source.Clear();
-        bool any = false;
+        bool any = HasChecks(text);
         foreach (var c in text)
             if (NoteImages.IsImage(c)) { any = true; break; }
         if (!any) return text;
 
         _display.Clear();
+        int spaces = Math.Clamp(Mathf.CeilToInt(CheckSize / _space), 2, 20);
+        Checklist.Mark item = default;
+        bool isItem = false;
         for (int i = 0; i < text.Length; i++)
         {
+            if (Checklist.StartsLine(text, i)) isItem = Checklist.TryParse(text, i, out item);
+            if (isItem && i == item.Start)
+            {
+                _checks.Add(new Check { Index = item.Box, Start = _display.Length, Checked = Checklist.IsChecked(text, item) });
+                for (int n = 0; n < spaces; n++)
+                {
+                    _display.Append(' ');
+                    _source.Add(n == 0 ? item.Start : item.End - 1);
+                }
+                i = item.End - 1;
+                continue;
+            }
             if (!images.TryGet(text[i], out var info))
             {
                 _display.Append(text[i]);
@@ -599,6 +644,43 @@ internal sealed class NotepadView
         for (int b = 0; b < _blocks.Count; b++)
             if (line >= _blocks[b].Line && line < _blocks[b].Line + _blocks[b].Lines) return b;
         return -1;
+    }
+
+    /// <summary>The boxes on the visible lines (a long list has far more than fit).</summary>
+    private void DrawCheckboxes()
+    {
+        int used = 0, top = Mathf.RoundToInt(_scroll / _L), size = Mathf.Max(8, Mathf.RoundToInt(CheckSize));
+        if (_checks.Count > 0) CheckboxTextures.Prepare(size);
+        foreach (var c in _checks)
+        {
+            if (c.Line < top || c.Line >= top + _n) continue;
+            if (used == _checkImages.Count) _checkImages.Add((CheckImage("Box", Ink), CheckImage("Tick", Red)));
+            var (box, tick) = _checkImages[used++];
+            box.enabled = true;
+            tick.enabled = c.Checked;
+            if (box.texture != CheckboxTextures.Box) box.texture = CheckboxTextures.Box;
+            if (tick.texture != CheckboxTextures.Tick) tick.texture = CheckboxTextures.Tick;
+            // The box stands just above the rule.
+            var at = new Vector2(c.X - 0.05f * _s, LineBase(c.Line) - 0.04f * _s);
+            foreach (var rt in new[] { box.rectTransform, tick.rectTransform })
+            {
+                rt.sizeDelta = new Vector2(size, size);
+                rt.anchoredPosition = at;
+            }
+        }
+        for (; used < _checkImages.Count; used++)
+            _checkImages[used].box.enabled = _checkImages[used].tick.enabled = false;
+    }
+
+    private RawImage CheckImage(string name, Color color)
+    {
+        var go = new GameObject(name);
+        go.transform.SetParent(_imgLayer, false);
+        var img = go.AddComponent<RawImage>();
+        img.color = color;
+        img.raycastTarget = false;
+        Anchor(img.rectTransform);
+        return img;
     }
 
     private void DrawPictures(int selStart, int selEnd)
@@ -671,10 +753,10 @@ internal sealed class NotepadView
             _lAsc[l] = li.ascender;
             _lDesc[l] = li.descender;
         }
-        if (_blocks.Count > 0)
+        if (_source.Count > 0)
         {
-            // From positions in the displayed text to the real one; and which line each picture starts on.
-            int next = 0;
+            // From positions in the displayed text to the real one; and where each picture and check box is.
+            int next = 0, nextCheck = 0;
             for (int k = 0; k < _n2; k++)
             {
                 int at = _index[k];
@@ -685,11 +767,18 @@ internal sealed class NotepadView
                     b.Line = _lineOf[k];
                     _blocks[next++] = b;
                 }
+                if (nextCheck < _checks.Count && at == _checks[nextCheck].Start)
+                {
+                    var c = _checks[nextCheck];
+                    c.Line = _lineOf[k];
+                    c.X = _origin[k];
+                    _checks[nextCheck++] = c;
+                }
                 _index[k] = _source[at];
             }
         }
         // String index -> character info index (-1 where TMP made no entry, e.g. a surrogate's second half). A
-        // picture has several entries: the first one counts.
+        // picture or check box has several entries: the first one counts.
         for (int i = 0; i <= text.Length; i++) _kAt[i] = -1;
         for (int k = _n2 - 1; k >= 0; k--)
             if (_index[k] >= 0 && _index[k] < text.Length) _kAt[_index[k]] = k;
@@ -999,6 +1088,15 @@ internal sealed class NotepadView
         int b = BlockAt(line);
         if (b >= 0) return _blocks[b].Index + (x > _left + _blocks[b].W / 2f ? 1 : 0);
         return AtX(line, x);
+    }
+
+    /// <summary>The index of the check box character (between the brackets) under a screen point, or -1.</summary>
+    public int CheckboxAt(Vector2 screen)
+    {
+        if (!BodyLine(screen, 0, out int line, out float x)) return -1;
+        foreach (var c in _checks)
+            if (c.Line == line && x >= c.X - 0.15f * _s && x <= c.X + 0.85f * _s) return c.Index;
+        return -1;
     }
 
     /// <summary>The index of the character under a screen point (for a double click), or -1.</summary>

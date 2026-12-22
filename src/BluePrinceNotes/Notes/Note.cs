@@ -12,7 +12,7 @@ public sealed class Note
     public string Text { get; set; } = "";
     public NoteContext Context { get; set; } = new();
 
-    /// <summary>The first line that isn't blank, trimmed; "(picture)" if there are only pictures, "" for an empty note.</summary>
+    /// <summary>The first line that isn't blank, trimmed, without its check box; "(picture)" if there are only pictures, "" for an empty note.</summary>
     [JsonIgnore]
     public string Title
     {
@@ -24,7 +24,8 @@ public sealed class Note
             {
                 int end = t.IndexOf('\n', start);
                 if (end < 0) end = t.Length;
-                var line = t.Substring(start, end - start).Trim();
+                int from = Checklist.TryParse(t, start, out var item) ? item.End : start;
+                var line = t.Substring(from, end - from).Trim();
                 if (line.Length > 0) return line;
                 start = end + 1;
             }

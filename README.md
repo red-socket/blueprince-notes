@@ -51,6 +51,16 @@ With the mouse: click to place the caret, Shift+click to select up to there, dra
 
 The first line of a note is its title. If you leave a note empty, it is deleted. A note can be up to 10,000 characters long.
 
+### Check lists
+
+Start a line with `[ ]` and a space, as in Markdown, and it becomes a check list item with a box. Click the box to check or uncheck it.
+
+- Enter starts the next item. Enter on an empty item ends the list.
+- Shift+Enter starts a new line without a box.
+- Backspace right after the box removes it.
+
+Items can be indented, and can start with a bullet (`- [ ] item`). The note keeps the plain text, `[ ]` or `[x]`, so check lists pasted from elsewhere work, and copied ones come out as Markdown.
+
 ### Screenshots in notes
 
 Take a screenshot that goes to the clipboard (Print Screen, or Win+Shift+S on Windows), then press Ctrl+V in a note. The picture appears at the caret, on lines of its own. When the clipboard holds a picture, the line at the bottom of the page says `Ctrl+V paste screenshot`. If the clipboard holds both text and a picture, the text is pasted.

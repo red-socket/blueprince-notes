@@ -18,6 +18,7 @@ namespace BluePrinceNotes.UI;
 /// Editor: arrows (Ctrl = by word), Home/End (Ctrl = whole note), PageUp/PageDown, Shift selects, Ctrl+A/C/X/V,
 /// Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z), Backspace/Delete (Ctrl = word), mouse wheel scrolls. Esc goes back to the list.
 /// A note left empty is deleted. Ctrl+V also pastes a picture (a screenshot) from the clipboard, see NoteImages.
+/// A line starting with "[ ] " is a check list item: a click on its box checks it, Enter starts the next one (see Checklist).
 ///
 /// Notes are saved a moment after the last change, when the editor or the notepad closes, when the game loses
 /// focus, on scene changes and on quit (see NoteStore).
@@ -297,7 +298,7 @@ internal sealed class Notebook
             if (_repeat.Fire(KeyCode.DownArrow)) { _buffer.MoveTo(view.Vertical(_buffer.Caret, 1, ref _goalX), shift); vertical = true; }
             if (_repeat.Fire(KeyCode.PageUp)) { _buffer.MoveTo(view.Page(_buffer.Caret, -1, ref _goalX), shift); vertical = true; }
             if (_repeat.Fire(KeyCode.PageDown)) { _buffer.MoveTo(view.Page(_buffer.Caret, 1, ref _goalX), shift); vertical = true; }
-            if (Input.GetKeyDown(KeyCode.Home)) _buffer.MoveTo(ctrl ? 0 : view.Home(_buffer.Caret), shift);
+            if (Input.GetKeyDown(KeyCode.Home)) _buffer.MoveTo(ctrl ? 0 : _buffer.HomeFrom(view.Home(_buffer.Caret)), shift);
             if (Input.GetKeyDown(KeyCode.End)) _buffer.MoveTo(ctrl ? _buffer.Length : view.End(_buffer.Caret), shift);
             if (_repeat.Fire(KeyCode.Delete)) _buffer.Delete(ctrl, now);
             // Ctrl+Backspace by key: what it puts in inputString differs between systems ('\b' or DEL), so ignore that.
@@ -317,10 +318,11 @@ internal sealed class Notebook
             for (int i = 0; i <= typed.Length; i++)
             {
                 char c = i < typed.Length ? typed[i] : '\0';
-                bool special = i == typed.Length || c == '\b' || c == 0x7F || c == '\t' || (ctrl && c != '\r' && c != '\n');
+                bool special = i == typed.Length || c == '\b' || c == 0x7F || c == '\t' || c == '\r' || c == '\n' || ctrl;
                 if (!special) continue;
                 if (i > start) _buffer.Insert(NoteImages.Strip(typed.Substring(start, i - start)), now);
                 if (c == '\b' && !ctrl) _buffer.Backspace(false, now);
+                if (c == '\r' || (c == '\n' && (i == 0 || typed[i - 1] != '\r'))) _buffer.NewLine(shift, now);
                 start = i + 1;
             }
             _goalX = float.NaN;
@@ -329,7 +331,8 @@ internal sealed class Notebook
         float wheel = Input.mouseScrollDelta.y;
         if (wheel != 0f) view.ScrollLines(-wheel * 3f);
 
-        // Mouse: a click places the caret (Shift+click selects to it), dragging selects, a double click selects a word.
+        // Mouse: a click on a check box toggles it; elsewhere it places the caret (Shift+click selects to it), dragging selects, a double click selects a word.
+        bool toggled = false;
         if (!composing)
         {
             Vector2 m = Input.mousePosition;
@@ -339,8 +342,15 @@ internal sealed class Notebook
             }
             else if (ClickDown && view.InsideText(m))
             {
-                int at = view.IndexAt(m);
-                if (at >= 0)
+                int at = view.IndexAt(m), box = view.CheckboxAt(m);
+                if (box >= 0)
+                {
+                    int before = _buffer.Version;
+                    _buffer.ToggleCheck(box, now);
+                    toggled = _buffer.Version != before;
+                    _lastClickAt = -1f;
+                }
+                else if (at >= 0)
                 {
                     bool dbl = Time.unscaledTime - _lastClickAt < DoubleClickTime && (m - _lastClickPos).sqrMagnitude < 100f;
                     if (dbl)
@@ -387,7 +397,8 @@ internal sealed class Notebook
             else if (_editingAdded) _store.Changed(now);
             _rowsStale = true;
         }
-        if (_buffer.Version != version || _buffer.Caret != caret || _buffer.Anchor != anchor)
+        // Checking an item leaves the caret alone, and must not scroll back to it.
+        if ((_buffer.Version != version && !toggled) || _buffer.Caret != caret || _buffer.Anchor != anchor)
         {
             _blinkFrom = Time.unscaledTime;
             view.FollowCaret();
