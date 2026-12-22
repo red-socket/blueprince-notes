@@ -48,6 +48,7 @@ internal sealed class Notebook
     // Editor
     private Note _editing;
     private bool _editingAdded;
+    private readonly HashSet<string> _editingPictures = new();  // all it has had since it was opened
     private readonly TextBuffer _buffer = new(MaxNoteLength);
     private float _goalX = float.NaN;
     private float _blinkFrom;
@@ -102,11 +103,29 @@ internal sealed class Notebook
     }
 
     /// <summary>Every frame, open or not: finishes a pending save.</summary>
-    public void Tick() => _store.Tick(Now);
+    public void Tick()
+    {
+        bool dirty = _store.Dirty;
+        _store.Tick(Now);
+        if (dirty && !_store.Dirty) DeletePictures();
+    }
 
     public void Flush()
     {
-        if (_loaded) _store.Flush(Now);
+        if (!_loaded) return;
+        _store.Flush(Now);
+        DeletePictures();
+    }
+
+    /// <summary>Deletes the pictures of deleted notes, once the notes are saved without them.</summary>
+    private void DeletePictures()
+    {
+        if (!_images.HasDiscarded || _mode == Mode.Editor || _store.Dirty || _store.NotSaving) return;
+        try
+        {
+            _images.DeleteDiscarded(_store.Notes, GUIUtility.systemCopyBuffer, m => Core.Log.Warning($"[Notepad] {m}"));
+        }
+        catch (Exception e) { Core.Log.Warning($"[Notepad] deleting pictures: {e.Message}"); }
     }
 
     /// <summary>The game lost focus: save, and stop repeating a key whose release may go to another window.</summary>
@@ -234,6 +253,9 @@ internal sealed class Notebook
             var target = Shown[_selected];
             if (_deleteArmed == target && Time.unscaledTime - _deleteArmedAt < DeleteConfirmTime)
             {
+                var pictures = new HashSet<string>();
+                NoteImages.CollectNames(target.Text, pictures);
+                _images.Discard(pictures);
                 _store.Remove(target, Now);
                 _deleteArmed = null;
                 _rowsStale = true;
@@ -388,6 +410,7 @@ internal sealed class Notebook
         if (_buffer.Version != version)
         {
             _editing.Text = _images.ToStored(_buffer.Text);
+            NoteImages.CollectNames(_editing.Text, _editingPictures);
             _editing.Edited = DateTime.UtcNow;
             if (!_editingAdded && !_editing.IsBlank)
             {
@@ -511,6 +534,8 @@ internal sealed class Notebook
 
     private void Edit(Note note)
     {
+        _editingPictures.Clear();
+        NoteImages.CollectNames(note.Text, _editingPictures);
         var text = _images.ToEditing(note.Text);
         if (TextBuffer.Clean(text, int.MaxValue).Length > MaxNoteLength)
             Core.Log.Warning($"[Notepad] this note is longer than {MaxNoteLength} characters; editing it keeps the first {MaxNoteLength}");
@@ -533,6 +558,7 @@ internal sealed class Notebook
             if (_editing.IsBlank)
             {
                 if (_editingAdded) _store.Remove(_editing, Now);
+                _images.Discard(_editingPictures);
             }
             else
             {

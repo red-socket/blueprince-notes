@@ -14,7 +14,8 @@ namespace BluePrinceNotes.Notes;
 /// something in this session: they are turned back into markers before the text is stored or copied.
 ///
 /// A marker whose file is missing or unreadable stays plain text, so nothing is lost if the file comes back.
-/// Files are never deleted here: undo, notes.json.bak or another note may still need them.
+/// Deleting a note deletes its pictures' files (Discard, then DeleteDiscarded once the notes are saved), except those
+/// another note or the clipboard still refers to.
 /// </summary>
 internal sealed class NoteImages
 {
@@ -91,6 +92,49 @@ internal sealed class NoteImages
             else sb?.Append(c);
         }
         return sb?.ToString() ?? text;
+    }
+
+    private readonly HashSet<string> _discarded = new(StringComparer.OrdinalIgnoreCase);
+
+    public bool HasDiscarded => _discarded.Count > 0;
+
+    /// <summary>The names of the pictures in a stored text.</summary>
+    public static void CollectNames(string text, ISet<string> names)
+    {
+        if (string.IsNullOrEmpty(text) || !text.Contains("[image:")) return;
+        foreach (Match m in Marker.Matches(text)) names.Add(m.Groups[1].Value);
+    }
+
+    /// <summary>These pictures' note was deleted: DeleteDiscarded may delete their files.</summary>
+    public void Discard(IEnumerable<string> names) => _discarded.UnionWith(names);
+
+    /// <summary>
+    /// Deletes the discarded pictures' files. One that a note still uses is kept for good; one that is only on the
+    /// clipboard, or can't be deleted now, is looked at again next time. Call it when the notes are saved and none is
+    /// being edited (its undo history may hold pictures).
+    /// </summary>
+    public void DeleteDiscarded(IEnumerable<Note> notes, string clipboard, Action<string> warn)
+    {
+        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var n in notes) CollectNames(n.Text, used);
+        _discarded.ExceptWith(used);
+        var copied = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        CollectNames(clipboard, copied);
+        foreach (var name in new List<string>(_discarded))
+        {
+            if (copied.Contains(name)) continue;
+            try
+            {
+                var path = Path.Combine(_folder, name);
+                if (File.Exists(path)) File.Delete(path);
+                _byName.Remove(name);  // pasted later, its marker stays plain text
+                _discarded.Remove(name);
+            }
+            catch (Exception e)
+            {
+                warn($"couldn't delete the picture {name}: {e.Message}");
+            }
+        }
     }
 
     private bool Register(string name, out char c)
