@@ -6,7 +6,7 @@ namespace BluePrinceNotes.Notes;
 
 /// <summary>
 /// The text being edited, with a caret, a selection and undo. Indexes are UTF-16 positions in the text; the caret
-/// never ends up between the two halves of a surrogate pair. Line breaks are always "\n".
+/// never ends up between the two halves of a surrogate pair or inside a check list item's marker. Line breaks are always "\n".
 /// Visual moves (up/down a wrapped line) need the layout and live in the view; this class only has logical ones.
 /// </summary>
 internal sealed class TextBuffer
@@ -39,6 +39,8 @@ internal sealed class TextBuffer
     /// <summary>Goes up on every text change.</summary>
     public int Version { get; private set; }
     public int Length => _sb.Length;
+    /// <summary>No room for another character, even in place of the selection.</summary>
+    public bool Full => _sb.Length - (SelectionEnd - SelectionStart) >= MaxLength;
     public bool HasSelection => Anchor != Caret;
     public int SelectionStart => Math.Min(Anchor, Caret);
     public int SelectionEnd => Math.Max(Anchor, Caret);
@@ -85,6 +87,41 @@ internal sealed class TextBuffer
         Caret = Anchor = Caret + s.Length;
         Changed();
         if (wordEnd) _lastKind = EditKind.None;  // the next word is its own undo step
+    }
+
+    /// <summary>
+    /// Enter. In a check list item it starts the next item; in an empty one it ends the list instead. With
+    /// <paramref name="plain"/> it's always just a line break.
+    /// </summary>
+    public void NewLine(bool plain, double now)
+    {
+        int at = SelectionStart;
+        if (plain || !Checklist.TryFind(Text, at, out var item) || at < item.End)
+        {
+            Insert("\n", now);
+            return;
+        }
+        int end = LineEnd(item.End);
+        if (!HasSelection && string.IsNullOrWhiteSpace(Text.Substring(item.End, end - item.End)))
+        {
+            BeginEdit(EditKind.Other, now);
+            _sb.Remove(item.LineStart, end - item.LineStart);
+            Caret = Anchor = item.LineStart;
+            Changed();
+            return;
+        }
+        var s = "\n" + Checklist.NextPrefix(Text, item);
+        bool fits = _sb.Length - (SelectionEnd - SelectionStart) + s.Length <= MaxLength;
+        Insert(fits ? s : "\n", now);
+    }
+
+    /// <summary>Checks or unchecks the item whose box is at this index. The caret stays where it is.</summary>
+    public void ToggleCheck(int box, double now)
+    {
+        if (!Checklist.TryFind(Text, box, out var item) || item.Box != box) return;
+        BeginEdit(EditKind.Other, now);
+        _sb[box] = Checklist.IsChecked(Text, item) ? ' ' : 'x';
+        Changed();
     }
 
     public void Backspace(bool word, double now)
@@ -147,6 +184,13 @@ internal sealed class TextBuffer
         MoveTo(word ? WordRight(Caret) : StepRight(Caret), extend);
     }
 
+    /// <summary>
+    /// Home, given the start of the caret's visual line: in a check list item, first to the start of its text, and from
+    /// there to in front of the box.
+    /// </summary>
+    public int HomeFrom(int lineStart) =>
+        Checklist.TryFind(Text, lineStart, out var item) && lineStart <= item.Start && Caret > item.End ? item.End : lineStart;
+
     /// <summary>Start of the logical line (after the previous "\n").</summary>
     public int LineStart(int index)
     {
@@ -168,19 +212,20 @@ internal sealed class TextBuffer
     {
         i = Snap(Math.Clamp(i, 0, _sb.Length));
         int start = i, end = i;
-        if (i < _sb.Length && !char.IsWhiteSpace(_sb[i]))
+        if (i < _sb.Length && NoteImages.IsImage(_sb[i])) end++;  // a picture, on its own
+        else if (i < _sb.Length && !char.IsWhiteSpace(_sb[i]))
         {
             bool word = IsWord(_sb[i]);
-            while (start > 0 && !char.IsWhiteSpace(_sb[start - 1]) && IsWord(_sb[start - 1]) == word) start--;
-            while (end < _sb.Length && !char.IsWhiteSpace(_sb[end]) && IsWord(_sb[end]) == word) end++;
+            while (start > 0 && InRun(_sb[start - 1], word)) start--;
+            while (end < _sb.Length && InRun(_sb[end], word)) end++;
         }
         else if (i > 0 && !char.IsWhiteSpace(_sb[i - 1]))
         {
             bool word = IsWord(_sb[i - 1]);  // just after a word
-            while (start > 0 && !char.IsWhiteSpace(_sb[start - 1]) && IsWord(_sb[start - 1]) == word) start--;
+            while (start > 0 && InRun(_sb[start - 1], word)) start--;
         }
-        Anchor = start;
-        Caret = end;
+        Anchor = OutOfMarker(start, -1);
+        Caret = OutOfMarker(end, 1);
         _lastKind = EditKind.None;
     }
 
@@ -248,14 +293,21 @@ internal sealed class TextBuffer
     {
         _textStale = true;
         Version++;
+        // The edit may have made a marker around the caret.
+        Caret = OutOfMarker(Caret, 1);
+        Anchor = OutOfMarker(Anchor, 1);
     }
+
+    /// <summary>A position inside a check list item's marker moves to its start (dir -1) or its end (+1).</summary>
+    private int OutOfMarker(int i, int dir) =>
+        !Checklist.TryFind(Text, i, out var item) || i <= item.Start || i >= item.End ? i : dir < 0 ? item.Start : item.End;
 
     private int StepLeft(int i)
     {
         if (i <= 0) return 0;
         i--;
         if (i > 0 && char.IsLowSurrogate(_sb[i]) && char.IsHighSurrogate(_sb[i - 1])) i--;
-        return i;
+        return OutOfMarker(i, -1);
     }
 
     private int StepRight(int i)
@@ -263,10 +315,13 @@ internal sealed class TextBuffer
         if (i >= _sb.Length) return _sb.Length;
         i++;
         if (i < _sb.Length && char.IsLowSurrogate(_sb[i]) && char.IsHighSurrogate(_sb[i - 1])) i++;
-        return i;
+        return OutOfMarker(i, 1);
     }
 
     private static bool IsWord(char c) => char.IsLetterOrDigit(c) || c == '_' || char.IsSurrogate(c);
+
+    /// <summary>The character continues a word (or a run of punctuation). A picture never does.</summary>
+    private static bool InRun(char c, bool word) => !char.IsWhiteSpace(c) && !NoteImages.IsImage(c) && IsWord(c) == word;
 
     /// <summary>Ctrl+Left: back over spaces, then over a word (or a run of punctuation).</summary>
     private int WordLeft(int i)
@@ -274,9 +329,10 @@ internal sealed class TextBuffer
         while (i > 0 && char.IsWhiteSpace(_sb[i - 1]) && _sb[i - 1] != '\n') i--;
         if (i > 0 && _sb[i - 1] == '\n') return i - 1;
         if (i == 0) return 0;
+        if (NoteImages.IsImage(_sb[i - 1])) return i - 1;
         bool word = IsWord(_sb[i - 1]);
-        while (i > 0 && !char.IsWhiteSpace(_sb[i - 1]) && IsWord(_sb[i - 1]) == word) i--;
-        return i;
+        while (i > 0 && InRun(_sb[i - 1], word)) i--;
+        return OutOfMarker(i, -1);
     }
 
     /// <summary>Ctrl+Right: over a word (or a run of punctuation), then over spaces.</summary>
@@ -284,20 +340,21 @@ internal sealed class TextBuffer
     {
         int n = _sb.Length;
         if (i < n && _sb[i] == '\n') return i + 1;
+        if (i < n && NoteImages.IsImage(_sb[i])) return i + 1;
         if (i < n && !char.IsWhiteSpace(_sb[i]))
         {
             bool word = IsWord(_sb[i]);
-            while (i < n && !char.IsWhiteSpace(_sb[i]) && IsWord(_sb[i]) == word) i++;
+            while (i < n && InRun(_sb[i], word)) i++;
         }
         while (i < n && char.IsWhiteSpace(_sb[i]) && _sb[i] != '\n') i++;
-        return i;
+        return OutOfMarker(i, 1);
     }
 
-    /// <summary>Never leave the caret inside a surrogate pair.</summary>
+    /// <summary>Never leave the caret inside a surrogate pair or a check list item's marker.</summary>
     private int Snap(int i)
     {
         if (i > 0 && i < _sb.Length && char.IsLowSurrogate(_sb[i]) && char.IsHighSurrogate(_sb[i - 1])) return i - 1;
-        return i;
+        return OutOfMarker(i, 1);
     }
 
     /// <summary>"\r\n" and "\r" become "\n"; tabs become spaces; other control characters are dropped.</summary>

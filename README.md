@@ -40,7 +40,7 @@ Notes are listed with the most recently changed first. Each one shows its title 
 | Home / End | Start or end of the line. With Ctrl, start or end of the note. |
 | Page Up / Page Down | Move a page up or down. |
 | Shift + any of the above | Select. |
-| Ctrl+A / Ctrl+C / Ctrl+X / Ctrl+V | Select all, copy, cut, paste (system clipboard). |
+| Ctrl+A / Ctrl+C / Ctrl+X / Ctrl+V | Select all, copy, cut, paste (system clipboard). Ctrl+V pastes text or a screenshot. |
 | Ctrl+Z | Undo. |
 | Ctrl+Y or Ctrl+Shift+Z | Redo. |
 | Backspace / Delete | Delete a character. With Ctrl, a word. |
@@ -50,6 +50,22 @@ Notes are listed with the most recently changed first. Each one shows its title 
 With the mouse: click to place the caret, Shift+click to select up to there, drag to select, double-click to select a word, and use the wheel to scroll. The game's mouse pointer shows on top of the page once you move the mouse.
 
 The first line of a note is its title. If you leave a note empty, it is deleted. A note can be up to 10,000 characters long.
+
+### Check lists
+
+Start a line with `[ ]` and a space, as in Markdown, and it becomes a check list item with a box. Click the box to check or uncheck it.
+
+- Enter starts the next item. Enter on an empty item ends the list.
+- Shift+Enter starts a new line without a box.
+- Backspace right after the box removes it.
+
+Items can be indented, and can start with a bullet (`- [ ] item`). The note keeps the plain text, `[ ]` or `[x]`, so check lists pasted from elsewhere work, and copied ones come out as Markdown.
+
+### Screenshots in notes
+
+Take a screenshot that goes to the clipboard (Print Screen, or Win+Shift+S on Windows), then press Ctrl+V in a note. The picture appears at the caret, on lines of its own. When the clipboard holds a picture, the line at the bottom of the page says `Ctrl+V paste screenshot`. If the clipboard holds both text and a picture, the text is pasted.
+
+A picture acts like a single character: Backspace deletes it, a double-click selects it, and undo, cut, copy and paste work on it inside the notebook. Copied into another program, it comes out as a marker such as `[image:20260131-201500-1a2b3c4d.png]`.
 
 Accented letters typed with dead keys work, including under Proton with ibus, and AltGr isn't mistaken for Ctrl.
 
@@ -69,7 +85,9 @@ All notes are kept in one file, `UserData/BluePrinceNotes/notes.json`, in the ga
 - A `notes.json` that can't be read isn't lost. Before anything is saved over it, the mod keeps a copy as `notes.json.corrupt-<date>-<time>` and loads the notes from `notes.json.bak` instead. If `notes.json` is missing, the backup is loaded too.
 - If that copy can't be made, or the file was written by a newer version of the mod, nothing is saved for the rest of the session, and the notebook's header says `NOT SAVED (see the MelonLoader log)`. The same warning shows while a save keeps failing; the mod retries every few seconds.
 
-The file is plain, indented JSON (UTF-8), so you can read it, back it up or move it to another computer. Each note has its `text`, `created` and `edited` times (real-world time, in UTC, used for sorting), and a `context` with the day, area, room and rank. The context also stores the house tile, save slot, run seed and play time at the start of the day, which the notebook doesn't show. Close the game before editing the file by hand.
+Pasted pictures are PNG files in `UserData/BluePrinceNotes/images`, scaled down to at most 1920 pixels on the longer side. The note's text holds a marker with the file name, so move the `images` folder along with `notes.json`. If a picture's file is missing, the note shows the marker instead. Deleting a note also deletes its pictures' files, except those another note or the clipboard still uses. If you restore the note from `notes.json.bak`, it shows the markers instead. A picture you remove from a note you keep stays in the folder; you can delete such files by hand.
+
+`notes.json` is plain, indented JSON (UTF-8), so you can read it, back it up or move it to another computer. Each note has its `text`, `created` and `edited` times (real-world time, in UTC, used for sorting), and a `context` with the day, area, room and rank. The context also stores the house tile, save slot, run seed and play time at the start of the day, which the notebook doesn't show. Close the game before editing the file by hand.
 
 ## Installation
 
